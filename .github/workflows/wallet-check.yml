@@ -1,0 +1,23 @@
+# Every 5 minutes (GitHub may run it a little later), and by hand from the Actions tab: is wallet.nostra.sh exactly a
+# signed release? Any difference is sent to the Nostra team's Telegram. Secrets: TG_BOT_TOKEN, TG_CHAT_ID.
+# The release key it trusts is allowed_signers in this repository; the manifests come from NostraPQ/nostra-wallet.
+name: wallet-check
+on:
+  schedule: [{ cron: '*/5 * * * *' }]
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/cache/restore@v4
+        with: { path: state.json, key: 'wallet-check-${{ github.run_id }}', restore-keys: wallet-check- }
+      - run: node check.mjs --manifests https://raw.githubusercontent.com/NostraPQ/nostra-wallet/main/releases --signers allowed_signers --state state.json --alert telegram --where "GitHub Actions"
+        env: { TG_BOT_TOKEN: '${{ secrets.TG_BOT_TOKEN }}', TG_CHAT_ID: '${{ secrets.TG_CHAT_ID }}' }
+      - uses: actions/cache/save@v4
+        if: always()
+        with: { path: state.json, key: 'wallet-check-${{ github.run_id }}' }
