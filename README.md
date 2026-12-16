@@ -10,7 +10,7 @@ can't switch it off.
 - The manifests and their signatures: https://github.com/NostraPQ/nostra-wallet/tree/main/releases
 - How to check the wallet yourself: https://github.com/NostraPQ/nostra-wallet/blob/main/VERIFY.md
 - The release key it trusts: `allowed_signers` (fingerprint `SHA256:6A4dlPKdqmh1Tqs47yC4I50Ixh0QFLd0h8b3umPZorY`)
-- Latest wallet release it expects: **15c** (15 Dec 2026). This line changes with every release.
+- Latest wallet release it expects: **16a** (16 Dec 2026). This line changes with every release.
 
 ## Run it yourself
 
@@ -18,8 +18,8 @@ Node.js 18 or newer and OpenSSH 8.2 or newer (already on macOS and Linux). No pa
 
     node check.mjs --manifests https://raw.githubusercontent.com/NostraPQ/nostra-wallet/main/releases --signers allowed_signers
 
-- `same 15c`: every file you were served is the signed release 15c (exit code 0).
-- `older 15b`: an older signed release; normal for a few minutes during an update (exit code 1).
+- `same 16a`: every file you were served is the signed release 16a (exit code 0).
+- `older 15c`: an older signed release; normal for a few minutes during an update (exit code 1).
 - `differs`: not a signed release. Don't type your words in the wallet, and tell us (exit code 1).
 - Exit code 2: it couldn't check (no answer from the site).
 
