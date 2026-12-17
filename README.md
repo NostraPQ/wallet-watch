@@ -10,7 +10,7 @@ can't switch it off.
 - The manifests and their signatures: https://github.com/NostraPQ/nostra-wallet/tree/main/releases
 - How to check the wallet yourself: https://github.com/NostraPQ/nostra-wallet/blob/main/VERIFY.md
 - The release key it trusts: `allowed_signers` (fingerprint `SHA256:6A4dlPKdqmh1Tqs47yC4I50Ixh0QFLd0h8b3umPZorY`)
-- Latest wallet release it expects: **16a** (16 Dec 2026). This line changes with every release.
+- Latest wallet release it expects: **17a** (17 Dec 2026). This line changes with every release.
 
 ## Run it yourself
 
