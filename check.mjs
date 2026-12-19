@@ -32,11 +32,20 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 // ---- signed manifests ----
 // ssh-keygen checks the signature: the manifest's exact bytes, signed with the release key for this namespace only.
+// A retired key carries a valid-before date in allowed_signers, so ssh-keygen refuses it today. It still counts for the
+// releases it signed, and only those: the signers file names each by its manifest's SHA-256 ("# old-release <sha256>
+// <name>"), and only such a manifest is checked again at the time it says it was made (its bytes are pinned, so that
+// time is too). A key whose secret half is lost or leaked can then sign nothing new that this check would take.
+const oldReleases = signers => new Set([...readFileSync(signers, 'utf8').matchAll(/^#[ \t]*old-release[ \t]+([0-9a-f]{64})\b/gm)].map(m => m[1]));
+const madeAt = text => { try { const d = new Date(JSON.parse(text).made); return Number.isNaN(+d) ? '' : d.toISOString().replace(/[-:T]/g, '').slice(0, 14); } catch { return ''; } };
 export function verified(text, sig, signers) {
   const dir = mkdtempSync(path.join(tmpdir(), 'nostra-check-'));
   try {
     writeFileSync(path.join(dir, 'm.sig'), sig);
-    const r = spawnSync('ssh-keygen', ['-Y', 'verify', '-f', signers, '-I', PRINCIPAL, '-n', NAMESPACE, '-s', path.join(dir, 'm.sig')], { input: text, encoding: 'utf8', timeout: 20_000 });
+    const run = (more = []) => spawnSync('ssh-keygen', ['-Y', 'verify', '-f', signers, '-I', PRINCIPAL, '-n', NAMESPACE, ...more, '-s', path.join(dir, 'm.sig')], { input: text, encoding: 'utf8', timeout: 20_000 });
+    let r = run();
+    if (r.error) throw new Error(`ssh-keygen didn’t run: ${r.error.message}`);
+    if (r.status !== 0 && oldReleases(signers).has(sha256(text)) && madeAt(text)) r = run(['-O', `verify-time=${madeAt(text)}`]);
     if (r.error) throw new Error(`ssh-keygen didn’t run: ${r.error.message}`);
     if (r.status !== 0) return null;
   } finally { rmSync(dir, { recursive: true, force: true }); }

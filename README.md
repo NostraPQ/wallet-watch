@@ -9,8 +9,14 @@ can't switch it off.
 
 - The manifests and their signatures: https://github.com/NostraPQ/nostra-wallet/tree/main/releases
 - How to check the wallet yourself: https://github.com/NostraPQ/nostra-wallet/blob/main/VERIFY.md
-- The release key it trusts: `allowed_signers` (fingerprint `SHA256:6A4dlPKdqmh1Tqs47yC4I50Ixh0QFLd0h8b3umPZorY`)
-- Latest wallet release it expects: **17a** (17 Dec 2026). This line changes with every release.
+- The release key it trusts: `allowed_signers` (fingerprint `SHA256:7tW0y2Qe8t+Oz/LzKRHGU/MNwFOZz1xHyi/wKHz81Wk`)
+- Latest wallet release it expects: **19b** (19 Dec 2026). This line changes with every release.
+
+**Release key rotated on 19 Dec 2026: new fingerprint `SHA256:7tW0y2Qe8t+Oz/LzKRHGU/MNwFOZz1xHyi/wKHz81Wk`.** The first
+key (`SHA256:6A4dlPKdqmh1Tqs47yC4I50Ixh0QFLd0h8b3umPZorY`) can no longer be used and is retired. It counts only for the
+four releases it signed (15b, 15c, 16a, 17a): `allowed_signers` marks it valid before 19 Dec 2026 only and names those
+manifests by their SHA-256, and `check.mjs` checks just those at the time they were made. Anything new it signed is
+refused.
 
 ## Run it yourself
 
@@ -18,8 +24,8 @@ Node.js 18 or newer and OpenSSH 8.2 or newer (already on macOS and Linux). No pa
 
     node check.mjs --manifests https://raw.githubusercontent.com/NostraPQ/nostra-wallet/main/releases --signers allowed_signers
 
-- `same 16a`: every file you were served is the signed release 16a (exit code 0).
-- `older 15c`: an older signed release; normal for a few minutes during an update (exit code 1).
+- `same 19b`: every file you were served is the signed release 19b (exit code 0).
+- `older 17a`: an older signed release; normal for a few minutes during an update (exit code 1).
 - `differs`: not a signed release. Don't type your words in the wallet, and tell us (exit code 1).
 - Exit code 2: it couldn't check (no answer from the site).
 
