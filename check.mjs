@@ -136,26 +136,68 @@ export function cspProblems(header, m, known = new Set(m.csp?.['script-hashes'] 
   return each.find(p => !p.length) ?? each[0];
 }
 // Headers that change what a visitor gets while the bytes stay the same: a Refresh sends the browser elsewhere, a
-// Service-Worker-Allowed widens what a service worker may control. Neither is ever sent by the wallet.
-const BAD_HEADERS = ['refresh', 'service-worker-allowed'];
+// Service-Worker-Allowed widens what a service worker may control, a Clear-Site-Data wipes every visitor's wallet files
+// and sent-payment journal (audit WW-A2, 20 Dec 2026). None is ever sent by the wallet. A Link header that preloads or
+// registers anything isn't either.
+const BAD_HEADERS = ['refresh', 'service-worker-allowed', 'clear-site-data'];
+const BAD_LINK = /rel\s*=\s*"?[^";,]*\b(preload|modulepreload|prefetch|serviceworker)\b/i;
 const PAGES = new Set(['/', '/index.html']);
 const SCANNED = /(^\/$|\.(html|js|mjs)$)/;
-// Fetches a path like a visitor would, and remembers the answer for this run. The text of the page and the scripts is
-// kept, to find the exact addresses they load (below).
+// What a browser sends for each kind of file. Without it a server could tell this watch from a visitor by its requests
+// and give each different bytes, e.g. a changed service worker only to a request with "Service-Worker: script" (audit
+// WW-A1, 20 Dec 2026). So: the page as a navigation, the service worker as one, page modules as module scripts, the key
+// worker and every module it imports as a worker. (A server can still tell by network address or the TLS handshake;
+// a second watcher elsewhere and a run in a real browser cover those.)
+export const kindOf = p => {
+  const x = p.split('?')[0];
+  if (x === '/' || /\.html$/.test(x)) return 'document';
+  if (x === '/sw.js') return 'serviceworker';
+  if (/\.m?js$/.test(x)) return 'script';
+  if (/\.css$/.test(x)) return 'style';
+  if (/\.(woff2?|ttf|otf)$/.test(x)) return 'font';
+  if (/\.webmanifest$/.test(x)) return 'manifest';
+  return 'image';
+};
+export function browserHeaders(kind, site) {
+  const origin = new URL(site).origin, same = { 'sec-fetch-site': 'same-origin', referer: `${origin}/` };
+  const base = { 'user-agent': AGENT, 'accept-language': 'en-US,en;q=0.9', 'sec-ch-ua-mobile': '?0', 'sec-ch-ua-platform': '"macOS"' };
+  const by = {
+    document: { accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8', 'sec-fetch-dest': 'document', 'sec-fetch-mode': 'navigate', 'sec-fetch-site': 'none', 'sec-fetch-user': '?1', 'upgrade-insecure-requests': '1' },
+    serviceworker: { ...same, accept: '*/*', 'service-worker': 'script', 'sec-fetch-dest': 'serviceworker', 'sec-fetch-mode': 'same-origin' },
+    worker: { ...same, accept: '*/*', 'sec-fetch-dest': 'worker', 'sec-fetch-mode': 'same-origin' },
+    script: { ...same, origin, accept: '*/*', 'sec-fetch-dest': 'script', 'sec-fetch-mode': 'cors' },
+    style: { ...same, accept: 'text/css,*/*;q=0.1', 'sec-fetch-dest': 'style', 'sec-fetch-mode': 'no-cors' },
+    font: { ...same, origin, accept: '*/*', 'sec-fetch-dest': 'font', 'sec-fetch-mode': 'cors' },
+    manifest: { ...same, accept: '*/*', 'sec-fetch-dest': 'manifest', 'sec-fetch-mode': 'cors' },
+    image: { ...same, accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8', 'sec-fetch-dest': 'image', 'sec-fetch-mode': 'no-cors' },
+  };
+  return { ...base, ...(by[kind] ?? by.image) };
+}
+// The page itself must keep the protections the wallet's server sends: HTTPS only for a year, and no type sniffing.
+function pageHeaderProblems(r) {
+  const out = [], hsts = r.headers.get('strict-transport-security') ?? '', age = Number(/max-age=(\d+)/i.exec(hsts)?.[1] ?? 0);
+  if (age < 31_536_000) out.push(`strict-transport-security is ${hsts || 'missing'}`);
+  if ((r.headers.get('x-content-type-options') ?? '').toLowerCase() !== 'nosniff') out.push(`x-content-type-options is ${r.headers.get('x-content-type-options') || 'missing'}`);
+  return out;
+}
+// Fetches a path like a visitor would (as `kind` of file: see above), and remembers the answer for this run. The text of
+// the page and the scripts is kept, to find the exact addresses and modules they load (below).
 function fetcher(site, get) {
   const seen = new Map();
-  const one = async (p, again = false) => {
-    if (seen.has(p) && !again) return seen.get(p);
+  const one = async (p, again = false, kind = kindOf(p)) => {
+    const key = `${kind} ${p}`;
+    if (seen.has(key) && !again) return seen.get(key);
     let got;
     try {
-      const r = await get(new URL(p, site).href, { redirect: 'manual', cache: 'no-store', headers: { 'user-agent': AGENT, accept: '*/*' }, signal: AbortSignal.timeout(TIMEOUT) });
+      const r = await get(new URL(p, site).href, { redirect: 'manual', cache: 'no-store', headers: browserHeaders(kind, site), signal: AbortSignal.timeout(TIMEOUT) });
       if (r.status === 200) {
-        const bytes = Buffer.from(await r.arrayBuffer());
-        got = { sha: sha256(bytes), csp: r.headers.get('content-security-policy'), headers: BAD_HEADERS.filter(h => r.headers.get(h) !== null).map(h => `${h}: ${r.headers.get(h)}`) };
+        const bytes = Buffer.from(await r.arrayBuffer()), link = r.headers.get('link');
+        got = { sha: sha256(bytes), csp: r.headers.get('content-security-policy'), headers: [...BAD_HEADERS.filter(h => r.headers.get(h) !== null).map(h => `${h}: ${r.headers.get(h)}`), ...(link && BAD_LINK.test(link) ? [`link: ${link}`] : [])] };
+        if (kind === 'document') got.page = pageHeaderProblems(r);
         if (SCANNED.test(p.split('?')[0])) got.text = bytes.toString('utf8');
       } else got = { status: r.status };
     } catch (e) { got = { error: e.message }; }
-    seen.set(p, got);
+    seen.set(key, got);
     return got;
   };
   return one;
@@ -164,6 +206,16 @@ function fetcher(site, get) {
 // (new Worker('./keys-worker.js?v=…')), which no integrity value covers. Browsers fetch exactly these, so they are
 // compared too, with the release's bytes of the same file: a server must not answer differently with a query.
 const VERSIONED = /["'`]((?:\.{1,2}\/|\/)[\w./-]+\.(?:m?js|css)\?v=[\w-]+)["'`]/g;
+// Workers a checked script starts (new Worker(new URL('./keys-worker.js?v=…', import.meta.url))), and the modules a
+// worker imports: browsers fetch all of these as a worker, so they are fetched that way too.
+const WORKERS = /new\s+Worker\(\s*new\s+URL\(\s*['"`]([^'"`]+)['"`]/g;
+const IMPORTS = /(?:^|[\s;}])(?:import|export)\b[^'"`;]*?\bfrom\s*['"`]([^'"`]+)['"`]|(?:^|[\s;])import\s*\(?\s*['"`]([^'"`]+)['"`]/g;
+const resolved = (ref, from, site) => { const u = new URL(ref, new URL(from, site)); return u.origin === new URL(site).origin ? `${u.pathname}${u.search}` : null; };
+export const workerRefs = (text, from, site) => [...new Set([...text.matchAll(WORKERS)].map(m => resolved(m[1], from, site)).filter(Boolean))];
+// Only what a worker can really load: a path (./, ../ or /). A bare name (@noble/…) can't load without an import map,
+// which workers don't have, so it can only be text in a comment; block comments are skipped too.
+export const importRefs = (text, from, site) => [...new Set([...text.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(IMPORTS)]
+  .map(m => m[1] ?? m[2]).filter(ref => /^(\.{1,2}\/|\/(?!\/))/.test(ref)).map(ref => resolved(ref, from, site)).filter(Boolean))];
 export function versionedRefs(text, from, site) {
   const out = new Set(), origin = new URL(site).origin;
   for (const [, ref] of text.matchAll(VERSIONED)) {
@@ -177,12 +229,13 @@ async function compare(m, fetchOne, slice, known = new Set(m.csp?.['script-hashe
   const rest = m.files.filter(f => !f.every);
   const want = [...m.files.filter(f => f.every), ...rest.filter((_, i) => i % SLICES === slice % SLICES)];
   const byPath = new Map(m.files.map(f => [f.path, f]));
-  const differences = [], refs = new Set(), site = 'https://wallet.invalid/';
+  const differences = [], refs = new Set(), workers = new Set(), site = 'https://wallet.invalid/';
   let reached = 0, checked = want.length;
-  const look = (f, p, got) => {
-    if (got.status) differences.push({ path: p, why: `answered ${got.status}` });
-    else if (got.sha !== f.sha256) differences.push({ path: p, why: `different bytes (sha256 ${got.sha.slice(0, 12)}…, signed ${f.sha256.slice(0, 12)}…)` });
-    for (const h of got.headers ?? []) differences.push({ path: p, why: cap(`sends ${h}`) });
+  const look = (f, p, got, as = '') => {
+    const at = as ? `${p} (as a ${as})` : p;
+    if (got.status) differences.push({ path: at, why: `answered ${got.status}` });
+    else if (got.sha !== f.sha256) differences.push({ path: at, why: `different bytes (sha256 ${got.sha.slice(0, 12)}…, signed ${f.sha256.slice(0, 12)}…)` });
+    for (const h of [...(got.headers ?? []).map(h => `sends ${h}`), ...(got.page ?? [])]) differences.push({ path: at, why: cap(h) });
   };
   for (const f of want) {
     const got = await fetchOne(f.path);
@@ -190,7 +243,21 @@ async function compare(m, fetchOne, slice, known = new Set(m.csp?.['script-hashe
     reached++;
     look(f, f.path, got);
     if (PAGES.has(f.path) && !got.status) for (const p of cspProblems(got.csp, m, known)) differences.push({ path: f.path, why: p });
-    if (got.text && got.sha === f.sha256) for (const r of versionedRefs(got.text, f.path, site)) refs.add(r);
+    if (got.text && got.sha === f.sha256) { for (const r of versionedRefs(got.text, f.path, site)) refs.add(r); for (const w of workerRefs(got.text, f.path, site)) workers.add(w); }
+  }
+  // Every worker and everything it imports, fetched as a worker (the key worker holds the words; no integrity covers it).
+  const done = new Set();
+  for (let queue = [...workers]; queue.length;) {
+    const r = queue.shift();
+    if (done.has(r)) continue;
+    done.add(r);
+    const f = byPath.get(r.split('?')[0]);
+    if (!f) { differences.push({ path: r, why: 'loaded by a worker but not in the release' }); continue; }
+    checked++;
+    const got = await fetchOne(r, false, 'worker');
+    if (got.error) { differences.push({ path: r, why: `no answer (${got.error})` }); continue; }
+    look(f, r, got, 'worker');
+    if (got.text && got.sha === f.sha256) queue.push(...importRefs(got.text, r, site));
   }
   for (const r of [...refs].sort()) {
     const f = byPath.get(r.split('?')[0]);
@@ -205,7 +272,14 @@ async function compare(m, fetchOne, slice, known = new Set(m.csp?.['script-hashe
 
 // One look at the site. `result.level`: 'same' (the newest signed release), 'older' (an older signed release), 'differs'
 // (no signed release), 'unreachable' (no file answered).
-export async function checkSite({ site, manifests, slice = 0, get = fetch, wait = ms => new Promise(r => setTimeout(r, ms)), recheck = RECHECK }) {
+// The oldest release the site may be on: "# min-release <version> <made>" in the signers file, raised when a release fixes
+// a hole every older one has (19d, 20 Dec 2026: GHSA-f3c2). A site on an older signed release is an alarm at once, not
+// after an hour (audit WW-A3, report WW-03): it may have been put back on purpose.
+export function minRelease(signers) {
+  const m = /^#[ \t]*min-release[ \t]+([0-9a-z.-]+)[ \t]+(\S+)/m.exec(readFileSync(signers, 'utf8'));
+  return m && !Number.isNaN(Date.parse(m[2])) ? { version: m[1], made: m[2] } : null;
+}
+export async function checkSite({ site, manifests, slice = 0, get = fetch, wait = ms => new Promise(r => setTimeout(r, ms)), recheck = RECHECK, min = null }) {
   if (!manifests.length) return { level: 'differs', differences: [{ path: '', why: 'no signed manifest to compare with' }], version: '' };
   let fetchOne = fetcher(site, get);
   const known = new Set(manifests.flatMap(m => m.csp?.['script-hashes'] ?? []));
@@ -214,7 +288,10 @@ export async function checkSite({ site, manifests, slice = 0, get = fetch, wait 
     for (const [i, m] of manifests.entries()) {
       const r = await compare(m, fetchOne, slice, known);
       if (!r.reached) return { level: 'unreachable', differences: r.differences, version: '' };
-      if (!r.differences.length) return { level: i === 0 ? 'same' : 'older', version: m.version, newest: manifests[0].version, checked: r.checked, differences: [] };
+      if (!r.differences.length) {
+        if (min && Date.parse(m.made) < Date.parse(min.made)) return { level: 'below-min', version: m.version, newest: manifests[0].version, minimum: min.version, checked: r.checked, differences: [] };
+        return { level: i === 0 ? 'same' : 'older', version: m.version, newest: manifests[0].version, checked: r.checked, differences: [] };
+      }
       first ??= r; // what differs is said against the newest release
     }
     return { level: 'differs', version: '', newest: manifests[0].version, differences: first.differences, checked: first.checked };
@@ -239,11 +316,12 @@ export function decide(result, state = {}, now = Date.now()) {
     next.olderSince = state.olderSince ?? now;
     if (now - next.olderSince >= GRACE) level = 'older-long';
   } else delete next.olderSince;
-  const bad = ['differs', 'older-long', 'unreachable'].includes(level);
+  const bad = ['differs', 'older-long', 'unreachable', 'below-min'].includes(level);
   const changed = level !== state.level || (level === 'differs' && JSON.stringify(result.differences) !== JSON.stringify(state.differences ?? []));
   const remind = bad && now - (state.told ?? 0) >= REMIND;
   if (level === 'same') text = `Wallet check: wallet.nostra.sh is again exactly the signed release ${result.version}.`;
   if (level === 'older') text = `Wallet check: wallet.nostra.sh is the older signed release ${result.version}, not the newest (${result.newest}). Fine during an upload; an alarm follows in an hour if it stays.`;
+  if (level === 'below-min') text = `WALLET ALARM: wallet.nostra.sh is on the signed release ${result.version}, older than the minimum ${result.minimum}: every release before it has a known security hole. Someone may have put an old version back.`;
   if (level === 'older-long') text = `WALLET ALARM: wallet.nostra.sh has been on the older release ${result.version} for over an hour, not the newest signed ${result.newest}. Someone may have put an old version back.`;
   if (level === 'unreachable') text = result.differences?.[0]?.path === '(manifests)' ? `Wallet check: couldn’t read the signed manifests three times in a row (${result.differences[0].why}).` : 'Wallet check: wallet.nostra.sh didn’t answer three times in a row.';
   if (level === 'differs') {
@@ -275,7 +353,7 @@ export async function runOnce(o, get = fetch) {
     if (!e.transient) throw e;
     result = { level: 'unreachable', version: '', differences: [{ path: '(manifests)', why: e.message.replace(/^couldn’t read the signed manifests \((.*)\)$/, '$1') }] };
   }
-  result ??= await checkSite({ site: o.site, manifests, slice: state.run ?? 0, get, recheck: o.recheck });
+  result ??= await checkSite({ site: o.site, manifests, slice: state.run ?? 0, get, recheck: o.recheck, min: minRelease(o.signers) });
   if (refused.length && !manifests.length && result.level !== 'unreachable') result.differences.unshift({ path: '', why: `manifests not signed by the release key: ${refused.join(', ')}` });
   const { say, state: next, bad } = decide(result, state);
   // A manifest beside the signed ones that the release key didn't sign: someone else put it there. Said once.

@@ -8,3 +8,5 @@ nostra-release namespaces="nostra-wallet-release",valid-before="20261219" ssh-ed
 # old-release 8a1d64f7c71e774c60d4590ec38562fdb0e0ccf77d59ce807a5af6c8a3d84f70 wallet-15c.json
 # old-release 24529a5a1f97d8313062e04f2bd387ab95c36399cfd9e3cb28ab670bf65be5c6 wallet-16a.json
 # old-release a6f61254f3448e2cd7eb7eaa3d0dd6b6e0be1e689b924b55844a8501c115ad40 wallet-17a.json
+# The oldest release the site may be on (an older signed one is an alarm at once): every release before 19d has GHSA-f3c2.
+# min-release 19d 2026-12-20T12:22:46.134Z
