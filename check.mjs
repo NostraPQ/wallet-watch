@@ -1,4 +1,4 @@
-// The wallet's independent watch. Fetches wallet.nostra.sh like a visitor and compares every file with the newest release
+// The wallet's second watch, run by Nostra's own team. Fetches wallet.nostra.sh like a visitor and compares every file with the newest release
 // manifest signed with Nostra's offline release key. Any difference, and the team's Telegram bot is told. Runs anywhere
 // EXCEPT the wallet's own server (a GitHub Action, a computer of your own): a taken-over server must not silence it.
 // Node 18 or newer and ssh-keygen (OpenSSH 8.2 or newer). No other programs, no packages.
@@ -28,7 +28,9 @@ const GRACE = 60 * 60_000;         // a site left on an older signed release: sa
 const REMIND = 60 * 60_000;        // an alarm is repeated every hour while it lasts
 const RECHECK = 20_000;            // a difference is fetched again once, after 20 s: an upload swaps files one by one
 const AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
-const TIMEOUT = 30_000;            // every fetch, the site's and GitHub's
+const TIMEOUT = 15_000;            // every fetch, the site's and GitHub's
+const SILENT = 3;                  // so many files in a row without an answer: the site isn't answering, stop asking
+const LIMIT = 4 * 60_000;          // a whole look at the site. GitHub cuts a run off at 10 minutes, and then nobody is told
 const MAX_WHY = 200, MAX_MESSAGE = 3_800; // Telegram refuses a message over 4,096 characters: an alarm must always fit
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -137,15 +139,15 @@ export function cspProblems(header, m, known = new Set(m.csp?.['script-hashes'] 
 }
 // Headers that change what a visitor gets while the bytes stay the same: a Refresh sends the browser elsewhere, a
 // Service-Worker-Allowed widens what a service worker may control, a Clear-Site-Data wipes every visitor's wallet files
-// and sent-payment journal (audit WW-A2, 20 Dec 2026). None is ever sent by the wallet. A Link header that preloads or
+// and sent-payment journal. None is ever sent by the wallet. A Link header that preloads or
 // registers anything isn't either.
 const BAD_HEADERS = ['refresh', 'service-worker-allowed', 'clear-site-data'];
 const BAD_LINK = /rel\s*=\s*"?[^";,]*\b(preload|modulepreload|prefetch|serviceworker)\b/i;
 const PAGES = new Set(['/', '/index.html']);
 const SCANNED = /(^\/$|\.(html|js|mjs)$)/;
 // What a browser sends for each kind of file. Without it a server could tell this watch from a visitor by its requests
-// and give each different bytes, e.g. a changed service worker only to a request with "Service-Worker: script" (audit
-// WW-A1, 20 Dec 2026). So: the page as a navigation, the service worker as one, page modules as module scripts, the key
+// and give each different bytes, e.g. a changed service worker only to a request with "Service-Worker: script"
+//. So: the page as a navigation, the service worker as one, page modules as module scripts, the key
 // worker and every module it imports as a worker. (A server can still tell by network address or the TLS handshake;
 // a second watcher elsewhere and a run in a real browser cover those.)
 export const kindOf = p => {
@@ -182,12 +184,15 @@ function pageHeaderProblems(r) {
 }
 // Fetches a path like a visitor would (as `kind` of file: see above), and remembers the answer for this run. The text of
 // the page and the scripts is kept, to find the exact addresses and modules they load (below).
-function fetcher(site, get) {
+function fetcher(site, get, until = Infinity) {
   const seen = new Map();
+  let silent = 0;
   const one = async (p, again = false, kind = kindOf(p)) => {
     const key = `${kind} ${p}`;
     if (seen.has(key) && !again) return seen.get(key);
     let got;
+    if (silent >= SILENT) return { error: 'not asked: the site isn’t answering' };
+    if (Date.now() >= until) return { error: 'not asked: out of time' };
     try {
       const r = await get(new URL(p, site).href, { redirect: 'manual', cache: 'no-store', headers: browserHeaders(kind, site), signal: AbortSignal.timeout(TIMEOUT) });
       if (r.status === 200) {
@@ -197,6 +202,7 @@ function fetcher(site, get) {
         if (SCANNED.test(p.split('?')[0])) got.text = bytes.toString('utf8');
       } else got = { status: r.status };
     } catch (e) { got = { error: e.message }; }
+    silent = got.error ? silent + 1 : 0;
     seen.set(key, got);
     return got;
   };
@@ -239,7 +245,7 @@ async function compare(m, fetchOne, slice, known = new Set(m.csp?.['script-hashe
   };
   for (const f of want) {
     const got = await fetchOne(f.path);
-    if (got.error) { differences.push({ path: f.path, why: `no answer (${got.error})` }); continue; }
+    if (got.error) { differences.push({ path: f.path, why: `no answer (${got.error})`, silent: true }); continue; }
     reached++;
     look(f, f.path, got);
     if (PAGES.has(f.path) && !got.status) for (const p of cspProblems(got.csp, m, known)) differences.push({ path: f.path, why: p });
@@ -255,7 +261,7 @@ async function compare(m, fetchOne, slice, known = new Set(m.csp?.['script-hashe
     if (!f) { differences.push({ path: r, why: 'loaded by a worker but not in the release' }); continue; }
     checked++;
     const got = await fetchOne(r, false, 'worker');
-    if (got.error) { differences.push({ path: r, why: `no answer (${got.error})` }); continue; }
+    if (got.error) { differences.push({ path: r, why: `no answer (${got.error})`, silent: true }); continue; }
     look(f, r, got, 'worker');
     if (got.text && got.sha === f.sha256) queue.push(...importRefs(got.text, r, site));
   }
@@ -264,30 +270,32 @@ async function compare(m, fetchOne, slice, known = new Set(m.csp?.['script-hashe
     if (!f) { differences.push({ path: r, why: 'named by the release but not in it' }); continue; }
     checked++;
     const got = await fetchOne(r);
-    if (got.error) { differences.push({ path: r, why: `no answer (${got.error})` }); continue; }
+    if (got.error) { differences.push({ path: r, why: `no answer (${got.error})`, silent: true }); continue; }
     look(f, r, got);
   }
   return { differences, reached, checked };
 }
 
-// One look at the site. `result.level`: 'same' (the newest signed release), 'older' (an older signed release), 'differs'
-// (no signed release), 'unreachable' (no file answered).
 // The oldest release the site may be on: "# min-release <version> <made>" in the signers file, raised when a release fixes
-// a hole every older one has (19d, 20 Dec 2026: GHSA-f3c2). A site on an older signed release is an alarm at once, not
-// after an hour (audit WW-A3, report WW-03): it may have been put back on purpose.
+// a hole every older one has. A site on an older signed release is an alarm at once, not
+// after an hour: it may have been put back on purpose.
 export function minRelease(signers) {
   const m = /^#[ \t]*min-release[ \t]+([0-9a-z.-]+)[ \t]+(\S+)/m.exec(readFileSync(signers, 'utf8'));
   return m && !Number.isNaN(Date.parse(m[2])) ? { version: m[1], made: m[2] } : null;
 }
-export async function checkSite({ site, manifests, slice = 0, get = fetch, wait = ms => new Promise(r => setTimeout(r, ms)), recheck = RECHECK, min = null }) {
+// One look at the site. `result.level`: 'same' (the newest signed release), 'older' (an older signed release), 'below-min'
+// (older than the minimum), 'differs' (no signed release), 'unreachable' (it couldn't be checked: files without an answer,
+// and nothing wrong in the ones that did answer). Silence is never "the same", and never an alarm by itself.
+export async function checkSite({ site, manifests, slice = 0, get = fetch, wait = ms => new Promise(r => setTimeout(r, ms)), recheck = RECHECK, min = null, limit = LIMIT }) {
   if (!manifests.length) return { level: 'differs', differences: [{ path: '', why: 'no signed manifest to compare with' }], version: '' };
-  let fetchOne = fetcher(site, get);
+  const until = Date.now() + limit;
+  let fetchOne = fetcher(site, get, until);
   const known = new Set(manifests.flatMap(m => m.csp?.['script-hashes'] ?? []));
   const tryAll = async () => {
     let first = null;
     for (const [i, m] of manifests.entries()) {
       const r = await compare(m, fetchOne, slice, known);
-      if (!r.reached) return { level: 'unreachable', differences: r.differences, version: '' };
+      if (!r.reached || (r.differences.length && r.differences.every(d => d.silent))) return { level: 'unreachable', differences: r.differences, version: '' };
       if (!r.differences.length) {
         if (min && Date.parse(m.made) < Date.parse(min.made)) return { level: 'below-min', version: m.version, newest: manifests[0].version, minimum: min.version, checked: r.checked, differences: [] };
         return { level: i === 0 ? 'same' : 'older', version: m.version, newest: manifests[0].version, checked: r.checked, differences: [] };
@@ -299,7 +307,7 @@ export async function checkSite({ site, manifests, slice = 0, get = fetch, wait 
   let result = await tryAll();
   if (result.level === 'differs' && recheck) { // an upload in progress swaps the files one by one: look again once
     await wait(recheck);
-    fetchOne = fetcher(site, get);
+    fetchOne = fetcher(site, get, until);
     result = await tryAll();
   }
   return result;
@@ -323,7 +331,7 @@ export function decide(result, state = {}, now = Date.now()) {
   if (level === 'older') text = `Wallet check: wallet.nostra.sh is the older signed release ${result.version}, not the newest (${result.newest}). Fine during an upload; an alarm follows in an hour if it stays.`;
   if (level === 'below-min') text = `WALLET ALARM: wallet.nostra.sh is on the signed release ${result.version}, older than the minimum ${result.minimum}: every release before it has a known security hole. Someone may have put an old version back.`;
   if (level === 'older-long') text = `WALLET ALARM: wallet.nostra.sh has been on the older release ${result.version} for over an hour, not the newest signed ${result.newest}. Someone may have put an old version back.`;
-  if (level === 'unreachable') text = result.differences?.[0]?.path === '(manifests)' ? `Wallet check: couldn’t read the signed manifests three times in a row (${result.differences[0].why}).` : 'Wallet check: wallet.nostra.sh didn’t answer three times in a row.';
+  if (level === 'unreachable') text = result.differences?.[0]?.path === '(manifests)' ? `Wallet check: couldn’t read the signed manifests three times in a row (${result.differences[0].why}).` : `Wallet check: wallet.nostra.sh couldn’t be checked three times in a row: ${result.differences?.length ?? 0} files gave no answer (first: ${result.differences?.[0]?.path || '/'}, ${result.differences?.[0]?.why || 'no answer'}).`;
   if (level === 'differs') {
     const list = result.differences.slice(0, 8).map(d => `• ${d.path || '(manifests)'}: ${d.why}`).join('\n');
     text = `WALLET ALARM: wallet.nostra.sh is NOT a signed release (newest signed: ${result.newest || 'none'}). Don’t open it, don’t type any words, until this is explained.\n${list}${result.differences.length > 8 ? `\n…and ${result.differences.length - 8} more` : ''}`;
@@ -364,7 +372,7 @@ export async function runOnce(o, get = fetch) {
   try { if (say) await tell(say, how); } catch (e) { save({ ...state, run: next.run, failures: next.failures }); throw e; }
   try { if (odd) await tell(`WALLET ALARM: these release manifests are NOT signed by the release key and were ignored: ${refused.join(', ')}. Who put them there?`, how); } catch (e) { save({ ...next, refused: state.refused ?? [] }); throw e; }
   save({ ...next, refused });
-  console.log(`${new Date().toISOString()} ${result.level}${result.version ? ` ${result.version}` : ''}${result.checked ? `, ${result.checked} files` : ''}${refused.length ? `, refused: ${refused.join(' ')}` : ''}`);
+  console.log(`${new Date().toISOString()} ${result.level === 'unreachable' ? `couldn’t check (${result.differences?.[0]?.path || ''} ${result.differences?.[0]?.why || ''})` : result.level}${result.version ? ` ${result.version}` : ''}${result.checked ? `, ${result.checked} files` : ''}${refused.length ? `, refused: ${refused.join(' ')}` : ''}`);
   return result.level === 'unreachable' ? 2 : bad || result.level === 'older' ? 1 : 0;
 }
 

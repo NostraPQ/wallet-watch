@@ -1,10 +1,11 @@
 # wallet-watch
 
-An independent watch over **wallet.nostra.sh**, the post-quantum wallet that runs in your browser.
+A second watch over **wallet.nostra.sh**, the post-quantum wallet that runs in your browser. Nostra's own team runs it, on
+GitHub's computers.
 
-Every few minutes a GitHub Action fetches the wallet like a visitor and compares every file with the newest **release
-manifest**: the list of every file and its SHA-256, signed with Nostra's offline release key. If anything differs, the
-Nostra team is told at once on Telegram. It runs here on GitHub, not on the wallet's server, so a taken-over server
+About once an hour (GitHub decides when) a GitHub Action fetches the wallet like a visitor and compares every file with the
+newest **release manifest**: the list of every file and its SHA-256, signed with Nostra's offline release key. If anything differs, the
+Nostra team is told on Telegram by the same run. It runs here on GitHub, not on the wallet's server, so a taken-over server
 can't switch it off.
 
 - The manifests and their signatures: https://github.com/NostraPQ/nostra-wallet/tree/main/releases
@@ -36,7 +37,7 @@ Options: `--state <file>` remembers runs, `--every 300` runs every 5 minutes, `-
 
 ## What it checks
 - Every file that runs or shapes the page (HTML, JavaScript, CSS, the web manifest, the service worker) on every run;
-  pictures and fonts in turns, all of them within about an hour.
+  pictures and fonts in turns, a twelfth each run: all of them within about a day.
 - Each file asked for the way a browser asks for it (`Sec-Fetch-Dest`, `Sec-Fetch-Mode`, `Origin`, `Referer`): the page
   as a navigation, the service worker with `Service-Worker: script`, page modules as scripts, and the key worker and
   every module it imports as a worker. A server can't hand this watch clean files and browsers changed ones by looking
@@ -54,7 +55,9 @@ Options: `--state <file>` remembers runs, `--every 300` runs every 5 minutes, `-
   The site on an older signed release is an alarm at once, not after an hour.
 - Only manifests signed with the release key count. One that isn't is ignored, and the team is told.
 - A difference is fetched again after 20 seconds before it alerts: an update swaps files one by one.
-- GitHub busy or down (429, 5xx, a timeout) is "couldn't check", said from the third run in a row, never an alarm.
+- GitHub busy or down (429, 5xx, a timeout), or a wallet that doesn't answer this computer, is "couldn't check": never
+  "the same", and never an alarm by itself. The team is told from the third such run in a row. A run stops asking after
+  three files in a row without an answer, and after four minutes in any case.
 - What it said counts as said only once Telegram took the message, so a failed send is tried again on the next run; every
   message is cut to fit Telegram's limit.
 
@@ -67,6 +70,7 @@ Options: `--state <file>` remembers runs, `--every 300` runs every 5 minutes, `-
 - A wrong DNS answer or a fake certificate for some people only.
 - A bad file a browser kept from an earlier visit.
 
-It tells the team that something differs, within minutes. It doesn't stop it.
+It tells the team that something differs, usually within an hour or two. It doesn't stop it. Anyone can check at any
+moment with the command above.
 
 MIT licence.
