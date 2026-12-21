@@ -1,4 +1,4 @@
-# Every 5 minutes (GitHub may run it a little later), and by hand from the Actions tab: is wallet.nostra.sh exactly a
+# Asked for every 5 minutes; GitHub runs it about once an hour. Also by hand from the Actions tab: is wallet.nostra.sh exactly a
 # signed release? Any difference is sent to the Nostra team's Telegram. Secrets: TG_BOT_TOKEN, TG_CHAT_ID.
 # The release key it trusts is allowed_signers in this repository; the manifests come from NostraPQ/nostra-wallet.
 name: wallet-check
