@@ -11,7 +11,7 @@ can't switch it off.
 - The manifests and their signatures: https://github.com/NostraPQ/nostra-wallet/tree/main/releases
 - How to check the wallet yourself: https://github.com/NostraPQ/nostra-wallet/blob/main/VERIFY.md
 - The release key it trusts: `allowed_signers` (fingerprint `SHA256:7tW0y2Qe8t+Oz/LzKRHGU/MNwFOZz1xHyi/wKHz81Wk`)
-- Latest wallet release it expects: **19d** (20 Dec 2026). This line changes with every release.
+- Latest wallet release it expects: **19g** (21 Dec 2026). This line changes with every release.
 
 **Release key rotated on 19 Dec 2026: new fingerprint `SHA256:7tW0y2Qe8t+Oz/LzKRHGU/MNwFOZz1xHyi/wKHz81Wk`.** The first
 key (`SHA256:6A4dlPKdqmh1Tqs47yC4I50Ixh0QFLd0h8b3umPZorY`) can no longer be used and is retired. It counts only for the
@@ -25,7 +25,7 @@ Node.js 18 or newer and OpenSSH 8.2 or newer (already on macOS and Linux). No pa
 
     node check.mjs --manifests https://raw.githubusercontent.com/NostraPQ/nostra-wallet/main/releases --signers allowed_signers
 
-- `same 19d`: every file you were served is the signed release 19d (exit code 0).
+- `same 19g`: every file you were served is the signed release 19g (exit code 0).
 - `older …`: an older signed release, still at or above the minimum; normal for a few minutes during an update (exit
   code 1).
 - `below-min …`: a signed release older than the minimum in `allowed_signers` (19d): an alarm at once (exit code 1).
