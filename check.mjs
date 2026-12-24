@@ -14,7 +14,7 @@
 // --where       a few words for the message: which machine checked (default: the host name)
 // --every       seconds between runs; without it the checker runs once (for cron, a systemd timer or an Action)
 // Exit code of a single run: 0 all the same, 1 a difference (or the site left on an older release), 2 couldn't check.
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
@@ -26,12 +26,14 @@ export const NAMESPACE = 'nostra-wallet-release', PRINCIPAL = 'nostra-release';
 const SLICES = 12;                 // pictures and fonts: one twelfth a run, so all of them within an hour at 5-minute runs
 const GRACE = 60 * 60_000;         // a site left on an older signed release: said at once, alarm after an hour
 const REMIND = 60 * 60_000;        // an alarm is repeated every hour while it lasts
-const RECHECK = 20_000;            // a difference is fetched again once, after 20 s: an upload swaps files one by one
+const RECHECK = 20_000;            // a difference is fetched again once, after 20 s: an upload swaps files one by one. A file
+                                   // (or a manifest) without an answer is asked for once more after 20 s too
 const AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 const TIMEOUT = 15_000;            // every fetch, the site's and GitHub's
 const SILENT = 3;                  // so many files in a row without an answer: the site isn't answering, stop asking
 const LIMIT = 4 * 60_000;          // a whole look at the site. GitHub cuts a run off at 10 minutes, and then nobody is told
 const MAX_WHY = 200, MAX_MESSAGE = 3_800; // Telegram refuses a message over 4,096 characters: an alarm must always fit
+const pause = ms => new Promise(r => setTimeout(r, ms));
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 // ---- signed manifests ----
@@ -62,7 +64,7 @@ export function verified(text, sig, signers) {
 // treated like a site that doesn't answer (said only from the third run in a row), never as an unsigned manifest.
 const transient = why => Object.assign(new Error(`couldn’t read the signed manifests (${why})`), { transient: true });
 // The text at a URL; '' for a file that isn't there (404), so a manifest without its signature is refused as unsigned.
-async function textAt(url, get, missingOk = true) {
+async function textOnce(url, get, missingOk = true) {
   let r;
   try { r = await get(url, { cache: 'no-store', signal: AbortSignal.timeout(TIMEOUT) }); } catch (e) { throw transient(e.message); }
   if (r.status === 404 && missingOk) return '';
@@ -70,8 +72,18 @@ async function textAt(url, get, missingOk = true) {
   try { return await r.text(); } catch (e) { throw transient(e.message); }
 }
 // Every signed manifest found, newest first. Unsigned or wrongly signed ones are listed in `refused`, never used.
-export async function loadManifests(source, signers, get = fetch) {
+// `retry`: milliseconds to wait before asking once more, one time in all, when GitHub doesn't answer. Default: no.
+export async function loadManifests(source, signers, get = fetch, { retry = 0, wait = pause } = {}) {
   const names = [], read = {};
+  let left = retry ? 1 : 0;
+  const textAt = async (...ask) => {
+    try { return await textOnce(...ask); } catch (e) {
+      if (!e.transient || !left--) throw e;
+      console.log(`asked again in ${retry / 1000} s: ${e.message}`);
+      await wait(retry);
+      return textOnce(...ask);
+    }
+  };
   if (/^https:\/\//.test(source)) {
     const base = source.replace(/\/+$/, '');
     const index = await textAt(`${base}/index.txt`, get, false);
@@ -195,16 +207,25 @@ function fetcher(site, get, until = Infinity) {
     if (Date.now() >= until) return { error: 'not asked: out of time' };
     try {
       const r = await get(new URL(p, site).href, { redirect: 'manual', cache: 'no-store', headers: browserHeaders(kind, site), signal: AbortSignal.timeout(TIMEOUT) });
+      const link = r.headers.get('link');
+      const headers = [...BAD_HEADERS.filter(h => r.headers.get(h) !== null).map(h => `${h}: ${r.headers.get(h)}`), ...(link && BAD_LINK.test(link) ? [`link: ${link}`] : [])];
       if (r.status === 200) {
-        const bytes = Buffer.from(await r.arrayBuffer()), link = r.headers.get('link');
-        got = { sha: sha256(bytes), csp: r.headers.get('content-security-policy'), headers: [...BAD_HEADERS.filter(h => r.headers.get(h) !== null).map(h => `${h}: ${r.headers.get(h)}`), ...(link && BAD_LINK.test(link) ? [`link: ${link}`] : [])] };
+        const bytes = Buffer.from(await r.arrayBuffer());
+        got = { sha: sha256(bytes), csp: r.headers.get('content-security-policy'), headers };
         if (kind === 'document') got.page = pageHeaderProblems(r);
         if (SCANNED.test(p.split('?')[0])) got.text = bytes.toString('utf8');
-      } else got = { status: r.status };
+      } else got = { status: r.status, headers }; // a browser obeys these headers on any answer
     } catch (e) { got = { error: e.message }; }
     silent = got.error ? silent + 1 : 0;
     seen.set(key, got);
     return got;
+  };
+  // Lets every file that gave no answer be asked for once more; the answers that came are kept. Returns which.
+  one.retry = () => {
+    silent = 0;
+    const without = [...seen].filter(([, got]) => got.error).map(([key]) => key);
+    for (const key of without) seen.delete(key);
+    return without.map(key => key.split(' ')[1]);
   };
   return one;
 }
@@ -231,7 +252,8 @@ export function versionedRefs(text, from, site) {
   return [...out];
 }
 // Compares the site with one manifest: every file marked `every`, and this run's twelfth of the others.
-async function compare(m, fetchOne, slice, known = new Set(m.csp?.['script-hashes'] ?? [])) {
+// `strays`: paths no release has, which must be a plain 404.
+async function compare(m, fetchOne, slice, known = new Set(m.csp?.['script-hashes'] ?? []), strays = []) {
   const rest = m.files.filter(f => !f.every);
   const want = [...m.files.filter(f => f.every), ...rest.filter((_, i) => i % SLICES === slice % SLICES)];
   const byPath = new Map(m.files.map(f => [f.path, f]));
@@ -250,6 +272,14 @@ async function compare(m, fetchOne, slice, known = new Set(m.csp?.['script-hashe
     look(f, f.path, got);
     if (PAGES.has(f.path) && !got.status) for (const p of cspProblems(got.csp, m, known)) differences.push({ path: f.path, why: p });
     if (got.text && got.sha === f.sha256) { for (const r of versionedRefs(got.text, f.path, site)) refs.add(r); for (const w of workerRefs(got.text, f.path, site)) workers.add(w); }
+  }
+  // A path that isn't in the release must be a plain 404: a page, a redirect or a header there reaches visitors too.
+  for (const p of strays) {
+    if (byPath.has(p)) continue;
+    const got = await fetchOne(p);
+    if (got.error) { differences.push({ path: p, why: `no answer (${got.error})`, silent: true }); continue; }
+    if (got.status !== 404) differences.push({ path: p, why: `not in the release, but answered ${got.status ?? 200}` });
+    for (const h of got.headers ?? []) differences.push({ path: p, why: cap(`sends ${h}`) });
   }
   // Every worker and everything it imports, fetched as a worker (the key worker holds the words; no integrity covers it).
   const done = new Set();
@@ -286,15 +316,17 @@ export function minRelease(signers) {
 // One look at the site. `result.level`: 'same' (the newest signed release), 'older' (an older signed release), 'below-min'
 // (older than the minimum), 'differs' (no signed release), 'unreachable' (it couldn't be checked: files without an answer,
 // and nothing wrong in the ones that did answer). Silence is never "the same", and never an alarm by itself.
-export async function checkSite({ site, manifests, slice = 0, get = fetch, wait = ms => new Promise(r => setTimeout(r, ms)), recheck = RECHECK, min = null, limit = LIMIT }) {
+export async function checkSite({ site, manifests, slice = 0, get = fetch, wait = pause, recheck = RECHECK, min = null, limit = LIMIT }) {
   if (!manifests.length) return { level: 'differs', differences: [{ path: '', why: 'no signed manifest to compare with' }], version: '' };
   const until = Date.now() + limit;
   let fetchOne = fetcher(site, get, until);
   const known = new Set(manifests.flatMap(m => m.csp?.['script-hashes'] ?? []));
+  // /favicon.ico is asked for by every browser; the other name is new each run, so a server can't know it before.
+  const name = randomBytes(6).toString('hex'), strays = ['/favicon.ico', [`/${name}`, `/ui/js/${name}.js`, `/${name}.html`][slice % 3]];
   const tryAll = async () => {
     let first = null;
     for (const [i, m] of manifests.entries()) {
-      const r = await compare(m, fetchOne, slice, known);
+      const r = await compare(m, fetchOne, slice, known, strays);
       if (!r.reached || (r.differences.length && r.differences.every(d => d.silent))) return { level: 'unreachable', differences: r.differences, version: '' };
       if (!r.differences.length) {
         if (min && Date.parse(m.made) < Date.parse(min.made)) return { level: 'below-min', version: m.version, newest: manifests[0].version, minimum: min.version, checked: r.checked, differences: [] };
@@ -304,11 +336,22 @@ export async function checkSite({ site, manifests, slice = 0, get = fetch, wait 
     }
     return { level: 'differs', version: '', newest: manifests[0].version, differences: first.differences, checked: first.checked };
   };
-  let result = await tryAll();
+  // A look with files that gave no answer (and nothing wrong in the others): those files, and only those, are asked for
+  // once more. Every file must still answer and be right for "the same"; one that differs then is a difference.
+  const look = async () => {
+    const r = await tryAll();
+    if (r.level !== 'unreachable' || !recheck || Date.now() + recheck >= until) return r;
+    await wait(recheck);
+    const again = fetchOne.retry();
+    return { ...await tryAll(), again };
+  };
+  let result = await look();
   if (result.level === 'differs' && recheck) { // an upload in progress swaps the files one by one: look again once
+    const first = result;
     await wait(recheck);
     fetchOne = fetcher(site, get, until);
-    result = await tryAll();
+    result = await look();
+    if (result.level === 'unreachable') result = first; // silence doesn't take back a difference that was seen
   }
   return result;
 }
@@ -348,20 +391,30 @@ export async function tell(text, { alert = 'stdout', where = hostname(), env = p
   if (alert !== 'telegram') { console.log(message); return; }
   const token = env.TG_BOT_TOKEN, chat = env.TG_CHAT_ID;
   if (!token || !chat) throw new Error('--alert telegram needs TG_BOT_TOKEN and TG_CHAT_ID in the environment');
-  const r = await get(`https://api.telegram.org/bot${token}/sendMessage`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chat_id: chat, text: message, disable_web_page_preview: true }) });
+  const r = await get(`https://api.telegram.org/bot${token}/sendMessage`, { signal: AbortSignal.timeout(TIMEOUT), method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chat_id: chat, text: message, disable_web_page_preview: true }) });
   if (!r.ok) throw new Error(`Telegram refused the message (${r.status})`);
 }
 
 // ---- the command ----
+// What the runs before said. A damaged file counts as none: then an alarm that still lasts is said again, at once.
+function readState(file) {
+  if (!file || !existsSync(file)) return {};
+  try {
+    const state = JSON.parse(readFileSync(file, 'utf8'));
+    if (state && typeof state === 'object' && !Array.isArray(state)) return state;
+  } catch { /* said below */ }
+  console.error(`${file} is damaged: starting without what the runs before said`);
+  return {};
+}
 export async function runOnce(o, get = fetch) {
-  const state = o.state && existsSync(o.state) ? JSON.parse(readFileSync(o.state, 'utf8')) : {};
+  const state = readState(o.state);
   // GitHub busy or down: this run can't check. Like a site that doesn't answer, said only from the third run in a row.
   let manifests = [], refused = state.refused ?? [], result;
-  try { ({ manifests, refused } = await loadManifests(o.manifests, o.signers, get)); } catch (e) {
+  try { ({ manifests, refused } = await loadManifests(o.manifests, o.signers, get, { retry: o.recheck ?? RECHECK, wait: o.wait })); } catch (e) {
     if (!e.transient) throw e;
     result = { level: 'unreachable', version: '', differences: [{ path: '(manifests)', why: e.message.replace(/^couldn’t read the signed manifests \((.*)\)$/, '$1') }] };
   }
-  result ??= await checkSite({ site: o.site, manifests, slice: state.run ?? 0, get, recheck: o.recheck, min: minRelease(o.signers) });
+  result ??= await checkSite({ site: o.site, manifests, slice: state.run ?? 0, get, recheck: o.recheck, wait: o.wait, min: minRelease(o.signers) });
   if (refused.length && !manifests.length && result.level !== 'unreachable') result.differences.unshift({ path: '', why: `manifests not signed by the release key: ${refused.join(', ')}` });
   const { say, state: next, bad } = decide(result, state);
   // A manifest beside the signed ones that the release key didn't sign: someone else put it there. Said once.
@@ -372,13 +425,18 @@ export async function runOnce(o, get = fetch) {
   try { if (say) await tell(say, how); } catch (e) { save({ ...state, run: next.run, failures: next.failures }); throw e; }
   try { if (odd) await tell(`WALLET ALARM: these release manifests are NOT signed by the release key and were ignored: ${refused.join(', ')}. Who put them there?`, how); } catch (e) { save({ ...next, refused: state.refused ?? [] }); throw e; }
   save({ ...next, refused });
-  console.log(`${new Date().toISOString()} ${result.level === 'unreachable' ? `couldn’t check (${result.differences?.[0]?.path || ''} ${result.differences?.[0]?.why || ''})` : result.level}${result.version ? ` ${result.version}` : ''}${result.checked ? `, ${result.checked} files` : ''}${refused.length ? `, refused: ${refused.join(' ')}` : ''}`);
+  console.log(`${new Date().toISOString()} ${result.level === 'unreachable' ? `couldn’t check (${result.differences?.[0]?.path || ''} ${result.differences?.[0]?.why || ''})` : result.level}${result.version ? ` ${result.version}` : ''}${result.checked ? `, ${result.checked} files` : ''}${result.again?.length ? `, asked twice (no answer the first time): ${result.again.slice(0, 5).join(' ')}${result.again.length > 5 ? ` and ${result.again.length - 5} more` : ''}` : ''}${refused.length ? `, refused: ${refused.join(' ')}` : ''}`);
   return result.level === 'unreachable' ? 2 : bad || result.level === 'older' ? 1 : 0;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const { values: o } = parseArgs({ options: { manifests: { type: 'string' }, signers: { type: 'string' }, site: { type: 'string', default: 'https://wallet.nostra.sh/' }, state: { type: 'string' }, alert: { type: 'string', default: 'stdout' }, where: { type: 'string', default: hostname() }, every: { type: 'string' } } });
-  if (!o.manifests || !o.signers) { console.error('Usage: node check.mjs --manifests <folder or URL> --signers <allowed_signers> [--state file] [--alert telegram] [--every 300]'); process.exit(2); }
+  // Exit code 1 means "a difference", so a mistake in the command must end with 2.
+  const usage = why => { console.error(`${why}Usage: node check.mjs --manifests <folder or URL> --signers <allowed_signers> [--state file] [--alert telegram] [--every 300]`); process.exit(2); };
+  const read = () => { try { return parseArgs(OPTIONS).values; } catch (e) { return usage(`${e.message}\n`); } };
+  const OPTIONS = { options: { manifests: { type: 'string' }, signers: { type: 'string' }, site: { type: 'string', default: 'https://wallet.nostra.sh/' }, state: { type: 'string' }, alert: { type: 'string', default: 'stdout' }, where: { type: 'string', default: hostname() }, every: { type: 'string' } } }, o = read();
+  if (!o.manifests || !o.signers) usage('');
+  if (!['stdout', 'telegram'].includes(o.alert)) usage(`--alert ${o.alert}: stdout or telegram\n`);
+  if (o.every !== undefined && !(/^\d+$/.test(o.every) && Number(o.every) >= 1 && Number(o.every) <= 86_400)) usage(`--every ${o.every}: give whole seconds, at most 86400\n`);
   const once = () => runOnce(o).catch(async e => { console.error(`couldn’t check: ${e.message}`); await tell(`Wallet check couldn’t run: ${e.message}`, o).catch(() => {}); return 2; });
   if (!o.every) process.exit(await once());
   for (;;) { await once(); await new Promise(r => setTimeout(r, Math.max(60, Number(o.every)) * 1000)); }

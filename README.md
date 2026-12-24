@@ -11,7 +11,7 @@ can't switch it off.
 - The manifests and their signatures: https://github.com/NostraPQ/nostra-wallet/tree/main/releases
 - How to check the wallet yourself: https://github.com/NostraPQ/nostra-wallet/blob/main/VERIFY.md
 - The release key it trusts: `allowed_signers` (fingerprint `SHA256:7tW0y2Qe8t+Oz/LzKRHGU/MNwFOZz1xHyi/wKHz81Wk`)
-- Latest wallet release it expects: **19g** (21 Dec 2026). This line changes with every release.
+- Latest wallet release it expects: **19h** (24 Dec 2026). This line changes with every release.
 
 **Release key rotated on 19 Dec 2026: new fingerprint `SHA256:7tW0y2Qe8t+Oz/LzKRHGU/MNwFOZz1xHyi/wKHz81Wk`.** The first
 key (`SHA256:6A4dlPKdqmh1Tqs47yC4I50Ixh0QFLd0h8b3umPZorY`) can no longer be used and is retired. It counts only for the
@@ -25,12 +25,13 @@ Node.js 18 or newer and OpenSSH 8.2 or newer (already on macOS and Linux). No pa
 
     node check.mjs --manifests https://raw.githubusercontent.com/NostraPQ/nostra-wallet/main/releases --signers allowed_signers
 
-- `same 19g`: every file you were served is the signed release 19g (exit code 0).
+- `same 19h`: every file you were served is the signed release 19h (exit code 0).
 - `older …`: an older signed release, still at or above the minimum; normal for a few minutes during an update (exit
   code 1).
 - `below-min …`: a signed release older than the minimum in `allowed_signers` (19d): an alarm at once (exit code 1).
 - `differs`: not a signed release. Don't type your words in the wallet, and tell us (exit code 1).
-- Exit code 2: it couldn't check (no answer from the site).
+- Exit code 2: it couldn't check (no answer from the site or from GitHub, also not when asked once more), or the command
+  has a mistake in it.
 
 Options: `--state <file>` remembers runs, `--every 300` runs every 5 minutes, `--alert telegram` sends alerts (needs
 `TG_BOT_TOKEN` and `TG_CHAT_ID` in the environment).
@@ -55,6 +56,10 @@ Options: `--state <file>` remembers runs, `--every 300` runs every 5 minutes, `-
   The site on an older signed release is an alarm at once, not after an hour.
 - Only manifests signed with the release key count. One that isn't is ignored, and the team is told.
 - A difference is fetched again after 20 seconds before it alerts: an update swaps files one by one.
+- A path no release has (`/favicon.ico`, and a new random name each run) must be a plain 404: no page, no redirect, none
+  of the headers above.
+- A file or a manifest that gives no answer is asked for once more after 20 seconds, in the same run. Every file must
+  still answer, and be right, for "the same"; the log names the ones asked twice.
 - GitHub busy or down (429, 5xx, a timeout), or a wallet that doesn't answer this computer, is "couldn't check": never
   "the same", and never an alarm by itself. The team is told from the third such run in a row. A run stops asking after
   three files in a row without an answer, and after four minutes in any case.
