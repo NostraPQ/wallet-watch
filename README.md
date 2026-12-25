@@ -30,7 +30,7 @@ Node.js 18 or newer and OpenSSH 8.2 or newer (already on macOS and Linux). No pa
   code 1).
 - `below-min …`: a signed release older than the minimum in `allowed_signers` (19d): an alarm at once (exit code 1).
 - `differs`: not a signed release. Don't type your words in the wallet, and tell us (exit code 1).
-- Exit code 2: it couldn't check (no answer from the site or from GitHub, also not when asked once more), or the command
+- Exit code 2: it couldn't check (no answer from the site or from GitHub, also not when asked again), or the command
   has a mistake in it.
 
 Options: `--state <file>` remembers runs, `--every 300` runs every 5 minutes, `--alert telegram` sends alerts (needs
@@ -58,7 +58,8 @@ Options: `--state <file>` remembers runs, `--every 300` runs every 5 minutes, `-
 - A difference is fetched again after 20 seconds before it alerts: an update swaps files one by one.
 - A path no release has (`/favicon.ico`, and a new random name each run) must be a plain 404: no page, no redirect, none
   of the headers above.
-- A file or a manifest that gives no answer is asked for once more after 20 seconds, in the same run. Every file must
+- A file that gives no answer is asked for once more after 20 seconds, in the same run. When GitHub doesn't give a
+  manifest, it is asked again after 20, 40 and 60 seconds. Every file must
   still answer, and be right, for "the same"; the log names the ones asked twice.
 - GitHub busy or down (429, 5xx, a timeout), or a wallet that doesn't answer this computer, is "couldn't check": never
   "the same", and never an alarm by itself. The team is told from the third such run in a row. A run stops asking after

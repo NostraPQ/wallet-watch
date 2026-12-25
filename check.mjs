@@ -27,7 +27,8 @@ const SLICES = 12;                 // pictures and fonts: one twelfth a run, so 
 const GRACE = 60 * 60_000;         // a site left on an older signed release: said at once, alarm after an hour
 const REMIND = 60 * 60_000;        // an alarm is repeated every hour while it lasts
 const RECHECK = 20_000;            // a difference is fetched again once, after 20 s: an upload swaps files one by one. A file
-                                   // (or a manifest) without an answer is asked for once more after 20 s too
+                                   // without an answer is asked for once more after 20 s too
+const PATIENCE = [1, 2, 3];        // GitHub doesn't answer: asked again after 20, 40 and 60 s, before a run gives up
 const AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 const TIMEOUT = 15_000;            // every fetch, the site's and GitHub's
 const SILENT = 3;                  // so many files in a row without an answer: the site isn't answering, stop asking
@@ -72,16 +73,19 @@ async function textOnce(url, get, missingOk = true) {
   try { return await r.text(); } catch (e) { throw transient(e.message); }
 }
 // Every signed manifest found, newest first. Unsigned or wrongly signed ones are listed in `refused`, never used.
-// `retry`: milliseconds to wait before asking once more, one time in all, when GitHub doesn't answer. Default: no.
+// `retry`: milliseconds to wait before asking again when GitHub doesn't answer: 1, 2 and 3 times that, three waits in all
+// for the whole run. Default: no.
 export async function loadManifests(source, signers, get = fetch, { retry = 0, wait = pause } = {}) {
   const names = [], read = {};
-  let left = retry ? 1 : 0;
+  const waits = retry ? PATIENCE.map(n => n * retry) : [];
   const textAt = async (...ask) => {
-    try { return await textOnce(...ask); } catch (e) {
-      if (!e.transient || !left--) throw e;
-      console.log(`asked again in ${retry / 1000} s: ${e.message}`);
-      await wait(retry);
-      return textOnce(...ask);
+    for (;;) {
+      try { return await textOnce(...ask); } catch (e) {
+        if (!e.transient || !waits.length) throw e;
+        const ms = waits.shift();
+        console.log(`asked again in ${ms / 1000} s: ${e.message}`);
+        await wait(ms);
+      }
     }
   };
   if (/^https:\/\//.test(source)) {
