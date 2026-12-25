@@ -58,9 +58,9 @@ Options: `--state <file>` remembers runs, `--every 300` runs every 5 minutes, `-
 - A difference is fetched again after 20 seconds before it alerts: an update swaps files one by one.
 - A path no release has (`/favicon.ico`, and a new random name each run) must be a plain 404: no page, no redirect, none
   of the headers above.
-- A file that gives no answer is asked for once more after 20 seconds, in the same run. When GitHub doesn't give a
-  manifest, it is asked again after 20, 40 and 60 seconds. Every file must
-  still answer, and be right, for "the same"; the log names the ones asked twice.
+- A file that gives no answer, or a manifest GitHub doesn't give, is asked for again after 20, 40 and 60 seconds, in the
+  same run. Every file must
+  still answer, and be right, for "the same"; the log names the ones asked again.
 - GitHub busy or down (429, 5xx, a timeout), or a wallet that doesn't answer this computer, is "couldn't check": never
   "the same", and never an alarm by itself. The team is told from the third such run in a row. A run stops asking after
   three files in a row without an answer, and after four minutes in any case.

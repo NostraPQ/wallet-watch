@@ -27,8 +27,8 @@ const SLICES = 12;                 // pictures and fonts: one twelfth a run, so 
 const GRACE = 60 * 60_000;         // a site left on an older signed release: said at once, alarm after an hour
 const REMIND = 60 * 60_000;        // an alarm is repeated every hour while it lasts
 const RECHECK = 20_000;            // a difference is fetched again once, after 20 s: an upload swaps files one by one. A file
-                                   // without an answer is asked for once more after 20 s too
-const PATIENCE = [1, 2, 3];        // GitHub doesn't answer: asked again after 20, 40 and 60 s, before a run gives up
+                                   // without an answer is asked for again too, see PATIENCE
+const PATIENCE = [1, 2, 3];        // no answer, from GitHub or from the site: asked again after 20, 40 and 60 s, before a run gives up
 const AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 const TIMEOUT = 15_000;            // every fetch, the site's and GitHub's
 const SILENT = 3;                  // so many files in a row without an answer: the site isn't answering, stop asking
@@ -224,7 +224,7 @@ function fetcher(site, get, until = Infinity) {
     seen.set(key, got);
     return got;
   };
-  // Lets every file that gave no answer be asked for once more; the answers that came are kept. Returns which.
+  // Lets every file that gave no answer be asked for again; the answers that came are kept. Returns which.
   one.retry = () => {
     silent = 0;
     const without = [...seen].filter(([, got]) => got.error).map(([key]) => key);
@@ -341,13 +341,17 @@ export async function checkSite({ site, manifests, slice = 0, get = fetch, wait 
     return { level: 'differs', version: '', newest: manifests[0].version, differences: first.differences, checked: first.checked };
   };
   // A look with files that gave no answer (and nothing wrong in the others): those files, and only those, are asked for
-  // once more. Every file must still answer and be right for "the same"; one that differs then is a difference.
+  // again, after each of the waits, as long as the run has time. Every file must still answer and be right for "the same"; one that differs then is a difference.
   const look = async () => {
-    const r = await tryAll();
-    if (r.level !== 'unreachable' || !recheck || Date.now() + recheck >= until) return r;
-    await wait(recheck);
-    const again = fetchOne.retry();
-    return { ...await tryAll(), again };
+    let r = await tryAll();
+    const again = new Set();
+    for (const n of PATIENCE) {
+      if (r.level !== 'unreachable' || !recheck || Date.now() + n * recheck >= until) break;
+      await wait(n * recheck);
+      for (const path of fetchOne.retry()) again.add(path);
+      r = await tryAll();
+    }
+    return again.size ? { ...r, again: [...again] } : r;
   };
   let result = await look();
   if (result.level === 'differs' && recheck) { // an upload in progress swaps the files one by one: look again once
@@ -429,7 +433,7 @@ export async function runOnce(o, get = fetch) {
   try { if (say) await tell(say, how); } catch (e) { save({ ...state, run: next.run, failures: next.failures }); throw e; }
   try { if (odd) await tell(`WALLET ALARM: these release manifests are NOT signed by the release key and were ignored: ${refused.join(', ')}. Who put them there?`, how); } catch (e) { save({ ...next, refused: state.refused ?? [] }); throw e; }
   save({ ...next, refused });
-  console.log(`${new Date().toISOString()} ${result.level === 'unreachable' ? `couldn’t check (${result.differences?.[0]?.path || ''} ${result.differences?.[0]?.why || ''})` : result.level}${result.version ? ` ${result.version}` : ''}${result.checked ? `, ${result.checked} files` : ''}${result.again?.length ? `, asked twice (no answer the first time): ${result.again.slice(0, 5).join(' ')}${result.again.length > 5 ? ` and ${result.again.length - 5} more` : ''}` : ''}${refused.length ? `, refused: ${refused.join(' ')}` : ''}`);
+  console.log(`${new Date().toISOString()} ${result.level === 'unreachable' ? `couldn’t check (${result.differences?.[0]?.path || ''} ${result.differences?.[0]?.why || ''})` : result.level}${result.version ? ` ${result.version}` : ''}${result.checked ? `, ${result.checked} files` : ''}${result.again?.length ? `, asked again (no answer the first time): ${result.again.slice(0, 5).join(' ')}${result.again.length > 5 ? ` and ${result.again.length - 5} more` : ''}` : ''}${refused.length ? `, refused: ${refused.join(' ')}` : ''}`);
   return result.level === 'unreachable' ? 2 : bad || result.level === 'older' ? 1 : 0;
 }
 
